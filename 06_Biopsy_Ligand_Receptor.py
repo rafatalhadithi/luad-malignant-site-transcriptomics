@@ -1,4 +1,5 @@
 import os
+import re
 import pandas as pd
 import numpy as np
 import scanpy as sc
@@ -15,92 +16,84 @@ FIG_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, '..', 'figures'))
 os.makedirs(FIG_DIR, exist_ok=True)
 
 plt.rcParams['font.family'] = 'sans-serif'
-plt.rcParams['font.size'] = 11.5
+plt.rcParams['font.size'] = 11
 
-def bootstrap_ci(x, y, alpha=0.05, n_boot=2000, seed=42):
-    rng = np.random.default_rng(seed)
-    diffs = [rng.choice(x, len(x), True).mean() - rng.choice(y, len(y), True).mean() for _ in range(n_boot)]
-    return np.percentile(diffs, [100 * (alpha / 2), 100 * (1 - alpha / 2)])
+def get_patient_id(s):
+    s = str(s)
+    num = re.findall(r'\d+', s)[0]
+    if s.startswith('LUNG_'): return "P00" + num
+    elif s.startswith(('EBUS_', 'BRONCHO_', 'EFFUSION_')): return "P10" + num
+    elif s.startswith('LN_'): return "P20" + num
+    return "P30" + num
 
 def main():
-    print("--- SCRIPT 06: BIOPSY-LEVEL PREDICTED EXTRACELLULAR L-R CO-EXPRESSION ---")
-    pairs = [('MIF', 'CD74'), ('LGALS9', 'HAVCR2'), ('SPP1', 'CD44'),
-             ('TGFB1', 'TGFBR2'), ('HLA-E', 'KLRC1'), ('THBS1', 'CD47'), ('CD274', 'PDCD1')]
+    rng = np.random.default_rng(42)
+    print("--- SCRIPT 06: MALIGNANT-TO-IMMUNE-SUBTYPE CO-EXPRESSION (PATIENT-CLUSTERED BOOTSTRAP) ---")
+    ad_d = sc.read_h5ad(os.path.join(DATA_DIR, 'GSE131907_FINAL_ANNOTATED.h5ad'))
+    raw_d = ad_d.raw.to_adata()
+    raw_d.obs = ad_d.obs.copy()
+    raw_d.obs['Patient_ID'] = raw_d.obs['Sample'].apply(get_patient_id)
 
-    adata_d = sc.read_h5ad(os.path.join(DATA_DIR, 'GSE131907_FINAL_ANNOTATED.h5ad'))
-    raw_d = adata_d.raw.to_adata()
-    raw_d.obs = adata_d.obs.copy()
-    sub_d = raw_d[raw_d.obs['Sample_Origin'].isin(['tLung', 'tL/B', 'PE', 'mLN'])].copy()
-    dg = list({g for p in pairs for g in p if g in sub_d.var_names})
-    df_d = pd.DataFrame(sub_d[:, dg].X.toarray() if hasattr(sub_d[:, dg].X, 'toarray') else sub_d[:, dg].X, columns=dg)
-    df_d['Sample'] = sub_d.obs['Sample'].astype(str).values
-    df_d['Is_Met'] = sub_d.obs['Sample_Origin'].isin(['PE', 'mLN']).values
-    df_d['CT'] = sub_d.obs['cell_type'].astype(str).values
+    sub_lr = raw_d[raw_d.obs['Sample_Origin'].isin(['tLung', 'tL/B', 'mLN'])].copy()
+    lr_specs = [
+        ('MIF', 'CD74', 'Myeloid cells'), ('SPP1', 'CD44', 'Myeloid cells'),
+        ('SPP1', 'CD44', 'T lymphocytes'), ('LGALS9', 'HAVCR2', 'Myeloid cells'),
+        ('LGALS9', 'HAVCR2', 'NK cells'), ('TGFB1', 'TGFBR2', 'Myeloid cells'),
+        ('THBS1', 'CD47', 'Myeloid cells'), ('CD274', 'PDCD1', 'T lymphocytes')
+    ]
+    g_lr = list({x[0] for x in lr_specs} | {x[1] for x in lr_specs})
+    mat_lr = pd.DataFrame(sub_lr[:, g_lr].X.toarray() if hasattr(sub_lr[:, g_lr].X, 'toarray') else sub_lr[:, g_lr].X, columns=g_lr)
+    mat_lr['Sample'] = sub_lr.obs['Sample'].values
+    mat_lr['Patient'] = sub_lr.obs['Patient_ID'].values
+    mat_lr['Origin'] = sub_lr.obs['Sample_Origin'].values
+    mat_lr['CT'] = sub_lr.obs['Cell_type'].astype(str).values
+    mat_lr['Is_Mal'] = sub_lr.obs['Cell_subtype'].isin({'tS1', 'tS2', 'tS3', 'Malignant cells'}).values
 
-    adata_m = sc.read_h5ad(os.path.join(DATA_DIR, 'maynard_annotated.h5ad'))
-    obs_m = adata_m.obs.copy()
-    if adata_m.raw is not None:
-        adata_m = adata_m.raw.to_adata()
-        adata_m.obs = obs_m
-    sc.pp.normalize_total(adata_m, target_sum=1e4)
-    sc.pp.log1p(adata_m)
-    sub_m = adata_m[adata_m.obs['primary_or_metastaic'].isin(['Primary', 'Metastatic'])].copy()
-    mg = list({g for p in pairs for g in p if g in sub_m.var_names})
-    df_m = pd.DataFrame(sub_m[:, mg].X.toarray() if hasattr(sub_m[:, mg].X, 'toarray') else sub_m[:, mg].X, columns=mg)
-    df_m['Sample'] = sub_m.obs['sample_name'].astype(str).values
-    df_m['Is_Met'] = (sub_m.obs['primary_or_metastaic'] == 'Metastatic').values
-    df_m['CT'] = sub_m.obs['general_annotation'].astype(str).values
+    lr_rows = []
+    alpha_sim = 0.05 / len(lr_specs)
+    for lig, rec, imm_t in lr_specs:
+        ml = mat_lr[mat_lr['Is_Mal']].groupby(['Sample', 'Patient', 'Origin'])[lig].mean()
+        ir = mat_lr[mat_lr['CT'] == imm_t].groupby(['Sample', 'Patient', 'Origin'])[rec].mean()
+        cb = pd.concat([ml.rename('L'), ir.rename('R')], axis=1).dropna().reset_index()
+        cb['Prod'] = cb['L'] * cb['R']
+        cb['Z'] = (cb['Prod'] - cb['Prod'].mean()) / (cb['Prod'].std() or 1.0)
+        cb['Is_Met'] = (cb['Origin'] == 'mLN').astype(int)
 
-    out_dfs = []
-    for coh, dfc, t_pat, i_pat in [('Discovery (GSE131907)', df_d, 'Epithelial|Tumor', 'Macrophage|T-Cell|NK'),
-                                   ('External (PRJNA591860)', df_m, 'epi', 'immune')]:
-        valid = [(l, r) for l, r in pairs if l in dfc.columns and r in dfc.columns and dfc[l].sum() > 0 and dfc[r].sum() > 0]
-        rows = []
-        for l, r in valid:
-            tb = dfc[dfc['CT'].str.contains(t_pat, case=False, na=False)].groupby(['Sample', 'Is_Met'])[l].mean()
-            ib = dfc[dfc['CT'].str.contains(i_pat, case=False, na=False)].groupby(['Sample', 'Is_Met'])[r].mean()
-            cb = pd.concat([tb.rename('L'), ib.rename('R')], axis=1).dropna()
-            cb['Prod'] = cb['L'] * cb['R']
-            cb['Z'] = (cb['Prod'] - cb['Prod'].mean()) / (cb['Prod'].std() or 1.0)
-            mv = cb[cb.index.get_level_values('Is_Met') == True]['Z'].values
-            pv = cb[cb.index.get_level_values('Is_Met') == False]['Z'].values
-            _, pval = mannwhitneyu(mv, pv)
-            lo, hi = bootstrap_ci(mv, pv, alpha=0.05 / len(valid))
-            rows.append({
-                'Cohort': coh, 'Pair': f"{l}–{r}",
-                'N_Primary_Biopsies': len(pv), 'N_Metastatic_Biopsies': len(mv),
-                'Effect_Size_SMD': mv.mean() - pv.mean(),
-                'Simultaneous_95CI_Low': lo, 'Simultaneous_95CI_High': hi, 'Nominal_P': pval
-            })
-        tdf = pd.DataFrame(rows)
-        tdf['BH_FDR_Q'] = multipletests(tdf['Nominal_P'], method='fdr_bh')[1]
-        out_dfs.append(tdf)
+        pats_lr = cb['Patient'].unique()
+        b_diffs = []
+        for _ in range(2000):
+            sp_p = rng.choice(pats_lr, size=len(pats_lr), replace=True)
+            sb = pd.concat([cb[cb['Patient'] == p] for p in sp_p], ignore_index=True)
+            if sb['Is_Met'].nunique() == 2:
+                b_diffs.append(sb[sb['Is_Met']==1]['Z'].mean() - sb[sb['Is_Met']==0]['Z'].mean())
+        ci_l, ci_h = np.percentile(b_diffs, [100*(alpha_sim/2), 100*(1 - alpha_sim/2)])
+        _, p_ov = mannwhitneyu(cb[cb['Is_Met']==1]['Z'], cb[cb['Is_Met']==0]['Z'])
+        _, p_eb = mannwhitneyu(cb[cb['Origin']=='mLN']['Z'], cb[cb['Origin']=='tL/B']['Z'])
+        lr_rows.append({
+            'Axis': f"Mal({lig}) -> {imm_t.split()[0]}({rec})",
+            'tLung_Mean': cb[cb['Origin']=='tLung']['Prod'].mean(),
+            'tLB_Mean': cb[cb['Origin']=='tL/B']['Prod'].mean(),
+            'mLN_Mean': cb[cb['Origin']=='mLN']['Prod'].mean(),
+            'SMD_mLN_vs_Primary': cb[cb['Is_Met']==1]['Z'].mean() - cb[cb['Is_Met']==0]['Z'].mean(),
+            'PatientCluster_Sim95CI_Low': ci_l, 'PatientCluster_Sim95CI_High': ci_h,
+            'Nominal_P_Overall': p_ov, 'EBUS_Matched_P_mLN_vs_tLB': p_eb
+        })
+    lr_df = pd.DataFrame(lr_rows)
+    lr_df['BH_FDR_Q_Overall'] = multipletests(lr_df['Nominal_P_Overall'], method='fdr_bh')[1]
+    lr_df.to_csv(os.path.join(DATA_DIR, 'Supplementary_Data_7.csv'), index=False)
 
-    lr_all = pd.concat(out_dfs, ignore_index=True)
-    lr_all.to_csv(os.path.join(DATA_DIR, 'Supplementary_Data_4B_LR_Biopsy_Stats.csv'), index=False)
-
-    fig4, ax4 = plt.subplots(figsize=(9.8, 5.6))
-    order = ['MIF–CD74', 'LGALS9–HAVCR2', 'SPP1–CD44', 'TGFB1–TGFBR2', 'HLA-E–KLRC1', 'THBS1–CD47', 'CD274–PDCD1']
-    ymap = {p: i for i, p in enumerate(reversed(order))}
-    for coh, off, clr in [('Discovery (GSE131907)', 0.16, '#3B75AF'), ('External (PRJNA591860)', -0.16, '#D63B44')]:
-        sc_df = lr_all[lr_all['Cohort'] == coh]
-        ys = [ymap[p] + off for p in sc_df['Pair']]
-        xs = sc_df['Effect_Size_SMD'].values
-        ax4.errorbar(xs, ys, xerr=[np.maximum(0, xs - sc_df['Simultaneous_95CI_Low'].values),
-                                   np.maximum(0, sc_df['Simultaneous_95CI_High'].values - xs)],
-                     fmt='o', color=clr, ecolor=clr, elinewidth=1.8, capsize=4, markersize=7, label=coh)
-        for x_v, y_v, q_v in zip(xs, ys, sc_df['BH_FDR_Q']):
-            if q_v < 0.05:
-                ax4.text(x_v, y_v + 0.11, f"FDR q = {q_v:.3f}*", fontsize=9.5, fontweight='bold', color=clr, ha='center')
-
-    ax4.text(0.05, ymap['MIF–CD74'] - 0.18, "(MIF unquantified in PRJNA591860 Smart-seq2 matrix)",
-             fontsize=9, style='italic', color='#7A2025', va='center', ha='left')
+    fig4, ax4 = plt.subplots(figsize=(9.6, 5.2))
+    lr_plot = lr_df.iloc[::-1].reset_index(drop=True)
+    y4, xs4 = np.arange(len(lr_plot)), lr_plot['SMD_mLN_vs_Primary'].values
+    ax4.errorbar(xs4, y4, xerr=[np.maximum(0, xs4 - lr_plot['PatientCluster_Sim95CI_Low'].values),
+                                np.maximum(0, lr_plot['PatientCluster_Sim95CI_High'].values - xs4)],
+                 fmt='o', color='#1D3557', ecolor='#1D3557', elinewidth=1.8, capsize=4, markersize=7.5)
+    for yi, r in lr_plot.iterrows():
+        ax4.text(r['SMD_mLN_vs_Primary'], yi + 0.18, f"p={r['Nominal_P_Overall']:.3f} (EBUS p={r['EBUS_Matched_P_mLN_vs_tLB']:.2f})",
+                 fontsize=8.8, ha='center', color='#333333')
     ax4.axvline(0, color='black', ls='--', lw=1.1)
-    ax4.set_yticks(range(len(order)))
-    ax4.set_yticklabels(list(reversed(order)), fontsize=11, fontweight='medium')
-    ax4.set_xlabel('Standardized Mean Difference (Metastatic - Primary Biopsies)\nwith Multiplicity-Adjusted Simultaneous 95% CIs', fontsize=11.5, fontweight='bold')
-    ax4.set_title('Biopsy-Level Predicted Extracellular Ligand–Receptor Co-Expression', fontsize=13, fontweight='bold', pad=12)
-    ax4.legend(loc='lower right', frameon=True)
+    ax4.set_yticks(y4); ax4.set_yticklabels(lr_plot['Axis'], fontsize=10.5, fontweight='medium')
+    ax4.set_xlabel('Standardized Mean Difference (mLN - Primary Malignant Biopsies)\nwith Patient-Clustered Simultaneous 95% Bootstrap CIs', fontweight='bold')
     sns.despine(ax=ax4)
     fig4.tight_layout()
     fig4.savefig(os.path.join(FIG_DIR, 'Figure_4_BiopsyLevel_LR_Coexpression.pdf'), dpi=600, bbox_inches='tight')
