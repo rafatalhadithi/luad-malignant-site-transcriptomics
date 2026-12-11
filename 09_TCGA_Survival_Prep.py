@@ -17,127 +17,100 @@ plt.rcParams['font.family'] = 'sans-serif'
 plt.rcParams['font.size'] = 11.5
 
 def main():
-    print("--- SCRIPT 09: AUDITABLE TCGA-LUAD COHORT, COX MODELS & FIGURE 7A ---")
+    print("--- SCRIPT 09: AUDITABLE CONFIRMED NO-NEOADJUVANT TCGA-LUAD SIGNED S10 SURVIVAL ---")
     tcga_sub = os.path.join(DATA_DIR, 'tcga_luad', 'luad_tcga_pan_can_atlas_2018')
     tcga_dir = tcga_sub if os.path.exists(os.path.join(tcga_sub, 'data_mrna_seq_v2_rsem.txt')) else DATA_DIR
 
-    top_genes = pd.read_csv(os.path.join(DATA_DIR, 'Supplementary_Data_5.csv')).iloc[:, 0].head(10).tolist()
-    df_clin_all = pd.read_csv(os.path.join(tcga_dir, 'data_clinical_patient.txt'), sep='\t', skiprows=4)
-    df_egfr = pd.read_csv(os.path.join(DATA_DIR, 'egfr_status.txt'), sep='\t')
-    egfr_col = [c for c in df_egfr.columns if 'EGFR' in c.upper()][0]
-    egfr_ids = df_egfr[pd.to_numeric(df_egfr[egfr_col], errors='coerce') == 1].iloc[:, 0].astype(str).str.split(':').str[-1].str[:12].unique()
+    s6 = pd.read_csv(os.path.join(DATA_DIR, 'Supplementary_Data_6.csv')).head(10)
+    top10 = s6['Gene'].astype(str).tolist()
+    signs = dict(zip(s6['Gene'].astype(str), s6['Sign_Weight_w'].astype(float)))
 
-    df_clin = df_clin_all[df_clin_all['PATIENT_ID'].isin(egfr_ids)].copy()
-    df_clin = df_clin[df_clin['HISTORY_NEOADJUVANT_TRTYN'].astype(str).str.strip().str.upper() != 'YES'].copy()
+    clin = pd.read_csv(os.path.join(tcga_dir, 'data_clinical_patient.txt'), sep='\t', skiprows=4)
+    egfr = pd.read_csv(os.path.join(DATA_DIR, 'egfr_status.txt'), sep='\t')
+    ecol = [c for c in egfr.columns if 'EGFR' in c.upper()][0]
+    e_ids = egfr[pd.to_numeric(egfr[ecol], errors='coerce') == 1].iloc[:, 0].astype(str).str.split(':').str[-1].str[:12].unique()
 
-    df_clin['OS_Event'] = df_clin['OS_STATUS'].apply(lambda x: 1 if '1' in str(x) else 0)
-    df_clin['OS_Time'] = pd.to_numeric(df_clin['OS_MONTHS'], errors='coerce')
-    df_clin['PFS_Event'] = df_clin['PFS_STATUS'].apply(lambda x: 1 if '1' in str(x) else 0)
-    df_clin['PFS_Time'] = pd.to_numeric(df_clin['PFS_MONTHS'], errors='coerce')
-    df_clin['Sex_Male'] = np.where(df_clin['SEX'].astype(str).str.strip().str.upper() == 'MALE', 1,
-                          np.where(df_clin['SEX'].astype(str).str.strip().str.upper() == 'FEMALE', 0, np.nan))
-    df_clin['Late_Stage'] = df_clin['AJCC_PATHOLOGIC_TUMOR_STAGE'].apply(
-        lambda s: np.nan if str(s).upper().strip() in ['NAN', '', '[NOT AVAILABLE]', '[DISCREPANCY]']
-        else (1 if ('III' in str(s).upper() or 'IV' in str(s).upper()) else 0))
-    df_clin['Age'] = pd.to_numeric(df_clin['AGE'], errors='coerce')
+    trt_p = os.path.join(tcga_dir, 'data_timeline_treatment.txt')
+    trt_pats = set(pd.read_csv(trt_p, sep='\t')['PATIENT_ID'].unique()) if os.path.exists(trt_p) else set()
 
-    df_expr = pd.read_csv(os.path.join(tcga_dir, 'data_mrna_seq_v2_rsem.txt'), sep='\t').set_index('Hugo_Symbol')
-    matched = [g for g in top_genes if g in df_expr.index]
-    df_t = df_expr.loc[matched].T.reset_index()
-    df_t = df_t[df_t['index'].str[13:15] == '01'].copy()
-    df_t['PATIENT_ID'] = df_t['index'].str[:12]
-    df_t = df_t.drop_duplicates(subset=['PATIENT_ID'])
+    c_e = clin[clin['PATIENT_ID'].isin(e_ids)].copy()
+    c_e['PostSurgical_Treatment_Recorded'] = np.where(c_e['PATIENT_ID'].isin(trt_pats), 'Yes', 'Not_Recorded')
+    c_e['OS_Event'] = c_e['OS_STATUS'].apply(lambda x: 1 if '1' in str(x) else 0)
+    c_e['OS_Time'] = pd.to_numeric(c_e['OS_MONTHS'], errors='coerce')
+    c_e['PFS_Event'] = c_e['PFS_STATUS'].apply(lambda x: 1 if '1' in str(x) else 0)
+    c_e['PFS_Time'] = pd.to_numeric(c_e['PFS_MONTHS'], errors='coerce')
+    c_e['Sex_Male'] = np.where(c_e['SEX'].astype(str).str.upper() == 'MALE', 1, 0)
+    c_e['Late_Stage'] = c_e['AJCC_PATHOLOGIC_TUMOR_STAGE'].apply(
+        lambda s: np.nan if str(s).upper().strip() in ['NAN', '', '[NOT AVAILABLE]'] else (1 if ('III' in str(s).upper() or 'IV' in str(s).upper()) else 0))
+    c_e['Age'] = pd.to_numeric(c_e['AGE'], errors='coerce')
 
-    df = pd.merge(df_clin, df_t, on='PATIENT_ID', how='inner')
-    for g in matched:
-        df[g] = np.log2(pd.to_numeric(df[g], errors='coerce') + 1.0)
-    df = df.dropna(subset=matched).copy()
+    tcga_expr = pd.read_csv(os.path.join(tcga_dir, 'data_mrna_seq_v2_rsem.txt'), sep='\t').set_index('Hugo_Symbol')
+    dt = tcga_expr.loc[top10].T.reset_index()
+    dt = dt[dt['index'].str[13:15] == '01'].drop_duplicates(subset=['index'])
+    dt['PATIENT_ID'] = dt['index'].str[:12]
+    dt = dt.drop_duplicates(subset=['PATIENT_ID'])
+    mt = pd.merge(c_e, dt, on='PATIENT_ID', how='inner')
+    for g in top10:
+        mt[g] = np.log2(pd.to_numeric(mt[g], errors='coerce') + 1.0)
 
-    raw_s = df[matched].apply(lambda x: (x - x.mean()) / x.std(), axis=0).mean(axis=1)
-    df['Composite_Signature_Z'] = (raw_s - raw_s.mean()) / raw_s.std()
-    med = df['Composite_Signature_Z'].median()
-    df['Group'] = np.where(df['Composite_Signature_Z'] >= med, 'High', 'Low')
-    df['High_Group_Binary'] = np.where(df['Group'] == 'High', 1, 0)
+    z_all = mt[top10].apply(lambda x: (x - x.mean()) / x.std(), axis=0)
+    s_all = sum(signs[g] * z_all[g] for g in top10) / len(top10)
+    mt['Signed_S10_Z'] = (s_all - s_all.mean()) / s_all.std()
+    mt.rename(columns={'index': 'SAMPLE_ID'}).to_csv(os.path.join(DATA_DIR, 'Supplementary_Data_14.csv'), index=False)
 
-    stats_rows = []
-    for ep, t_c, e_c, out_f in [('Overall Survival (OS)', 'OS_Time', 'OS_Event', 'Figure_7B_Survival_Data.csv'),
-                                ('Progression-Free Survival (PFS)', 'PFS_Time', 'PFS_Event', 'Figure_9_Survival_Data.csv')]:
-        su = df[['PATIENT_ID', t_c, e_c, 'Group', 'High_Group_Binary', 'Composite_Signature_Z']].dropna()
-        su = su[su[t_c] > 0].copy()
-        su[['PATIENT_ID', t_c, e_c, 'Group', 'Composite_Signature_Z']].rename(
-            columns={t_c: 'Time', e_c: 'Event'}).to_csv(os.path.join(DATA_DIR, out_f), index=False)
+    sub_no = mt[mt['HISTORY_NEOADJUVANT_TRTYN'].astype(str).str.strip().str.upper() == 'NO'].copy()
+    zn = sub_no[top10].apply(lambda x: (x - x.mean()) / x.std(), axis=0)
+    sn = sum(signs[g] * zn[g] for g in top10) / len(top10)
+    sub_no['Signed_S10_Z'] = (sn - sn.mean()) / sn.std()
+    med_s10 = sub_no['Signed_S10_Z'].median()
+    sub_no['Group'] = np.where(sub_no['Signed_S10_Z'] >= med_s10, 'High', 'Low')
+    sub_no['High_Bin'] = np.where(sub_no['Group'] == 'High', 1, 0)
 
-        lr = logrank_test(su[su['High_Group_Binary']==1][t_c], su[su['High_Group_Binary']==0][t_c],
-                          event_observed_A=su[su['High_Group_Binary']==1][e_c], event_observed_B=su[su['High_Group_Binary']==0][e_c])
+    cox_rows = []
+    for ep, tc, ec, out_f in [('Overall Survival (OS)', 'OS_Time', 'OS_Event', 'Figure_7B_Survival_Data.csv'),
+                              ('Progression-Free Survival (PFS)', 'PFS_Time', 'PFS_Event', 'Figure_9_Survival_Data.csv')]:
+        su = sub_no[['PATIENT_ID', tc, ec, 'Group', 'High_Bin', 'Signed_S10_Z']].dropna()
+        su = su[su[tc] > 0].copy()
+        su.rename(columns={tc: 'Time', ec: 'Event'}).to_csv(os.path.join(DATA_DIR, out_f), index=False)
 
-        for m_name, v_col, lr_p in [('Univariable (Median Split: High vs Low [Ref])', 'High_Group_Binary', lr.p_value),
-                                    ('Univariable (Continuous per 1-SD)', 'Composite_Signature_Z', np.nan)]:
-            c_fit = CoxPHFitter().fit(su[[t_c, e_c, v_col]], duration_col=t_c, event_col=e_c)
-            ph = proportional_hazard_test(c_fit, su[[t_c, e_c, v_col]], time_transform='rank')
-            stats_rows.append({
-                'Endpoint': ep, 'Model': m_name, 'Variable': v_col,
-                'N_Patients': len(su), 'N_Events': int(su[e_c].sum()),
-                'HR': c_fit.hazard_ratios_[v_col],
-                'CI_95_Lower': np.exp(c_fit.confidence_intervals_.loc[v_col].iloc[0]),
-                'CI_95_Upper': np.exp(c_fit.confidence_intervals_.loc[v_col].iloc[1]),
-                'Cox_P_Value': c_fit.summary.loc[v_col, 'p'],
-                'LogRank_P_Value': lr_p,
-                'PH_Assumption_P_Value': ph.summary.loc[v_col, 'p']
-            })
+        lr = logrank_test(su[su['High_Bin']==1][tc], su[su['High_Bin']==0][tc],
+                          event_observed_A=su[su['High_Bin']==1][ec], event_observed_B=su[su['High_Bin']==0][ec])
+        for mn, vc, lrp in [('Confirmed_NoNeoadj_Univar_MedianSplit', 'High_Bin', lr.p_value),
+                            ('Confirmed_NoNeoadj_Univar_Continuous_1SD', 'Signed_S10_Z', np.nan)]:
+            cf = CoxPHFitter().fit(su[[tc, ec, vc]], duration_col=tc, event_col=ec)
+            ph = proportional_hazard_test(cf, su[[tc, ec, vc]], time_transform='rank')
+            cox_rows.append({'Endpoint': ep, 'Model': mn, 'Variable': vc, 'N': len(su), 'Events': int(su[ec].sum()),
+                             'HR': cf.hazard_ratios_[vc], 'CI95_Low': np.exp(cf.confidence_intervals_.loc[vc].iloc[0]),
+                             'CI95_High': np.exp(cf.confidence_intervals_.loc[vc].iloc[1]),
+                             'Cox_P': cf.summary.loc[vc, 'p'], 'LogRank_P': lrp, 'Schoenfeld_PH_P': ph.summary.loc[vc, 'p']})
 
-        sm = df[[t_c, e_c, 'High_Group_Binary', 'Composite_Signature_Z', 'Age', 'Sex_Male', 'Late_Stage']].dropna()
-        sm = sm[sm[t_c] > 0].copy()
-        cm_cont = CoxPHFitter().fit(sm[[t_c, e_c, 'Composite_Signature_Z', 'Age', 'Sex_Male', 'Late_Stage']], duration_col=t_c, event_col=e_c)
-        ph_cont = proportional_hazard_test(cm_cont, sm[[t_c, e_c, 'Composite_Signature_Z', 'Age', 'Sex_Male', 'Late_Stage']], time_transform='rank')
-        for v in ['Composite_Signature_Z', 'Age', 'Sex_Male', 'Late_Stage']:
-            stats_rows.append({
-                'Endpoint': ep, 'Model': 'Multivariable Adjusted (Continuous Score)', 'Variable': v,
-                'N_Patients': len(sm), 'N_Events': int(sm[e_c].sum()),
-                'HR': cm_cont.hazard_ratios_[v],
-                'CI_95_Lower': np.exp(cm_cont.confidence_intervals_.loc[v].iloc[0]),
-                'CI_95_Upper': np.exp(cm_cont.confidence_intervals_.loc[v].iloc[1]),
-                'Cox_P_Value': cm_cont.summary.loc[v, 'p'],
-                'LogRank_P_Value': np.nan,
-                'PH_Assumption_P_Value': ph_cont.summary.loc[v, 'p']
-            })
+        sm_c = sub_no[[tc, ec, 'High_Bin', 'Signed_S10_Z', 'Age', 'Sex_Male', 'Late_Stage']].dropna()
+        sm_c = sm_c[sm_c[tc] > 0].copy()
+        cmc = CoxPHFitter().fit(sm_c[[tc, ec, 'Signed_S10_Z', 'Age', 'Sex_Male', 'Late_Stage']], duration_col=tc, event_col=ec)
+        phc = proportional_hazard_test(cmc, sm_c[[tc, ec, 'Signed_S10_Z', 'Age', 'Sex_Male', 'Late_Stage']], time_transform='rank')
+        for v in ['Signed_S10_Z', 'Age', 'Sex_Male', 'Late_Stage']:
+            cox_rows.append({'Endpoint': ep, 'Model': 'Confirmed_NoNeoadj_Multivar_Continuous', 'Variable': v,
+                             'N': len(sm_c), 'Events': int(sm_c[ec].sum()), 'HR': cmc.hazard_ratios_[v],
+                             'CI95_Low': np.exp(cmc.confidence_intervals_.loc[v].iloc[0]),
+                             'CI95_High': np.exp(cmc.confidence_intervals_.loc[v].iloc[1]),
+                             'Cox_P': cmc.summary.loc[v, 'p'], 'LogRank_P': np.nan, 'Schoenfeld_PH_P': phc.summary.loc[v, 'p']})
+    pd.DataFrame(cox_rows).to_csv(os.path.join(DATA_DIR, 'Supplementary_Data_13.csv'), index=False)
 
-        cm_med = CoxPHFitter().fit(sm[[t_c, e_c, 'High_Group_Binary', 'Age', 'Sex_Male', 'Late_Stage']], duration_col=t_c, event_col=e_c)
-        ph_med = proportional_hazard_test(cm_med, sm[[t_c, e_c, 'High_Group_Binary', 'Age', 'Sex_Male', 'Late_Stage']], time_transform='rank')
-        stats_rows.append({
-            'Endpoint': ep, 'Model': 'Multivariable Adjusted (Median Split)', 'Variable': 'High_Group_Binary',
-            'N_Patients': len(sm), 'N_Events': int(sm[e_c].sum()),
-            'HR': cm_med.hazard_ratios_['High_Group_Binary'],
-            'CI_95_Lower': np.exp(cm_med.confidence_intervals_.loc['High_Group_Binary'].iloc[0]),
-            'CI_95_Upper': np.exp(cm_med.confidence_intervals_.loc['High_Group_Binary'].iloc[1]),
-            'Cox_P_Value': cm_med.summary.loc['High_Group_Binary', 'p'],
-            'LogRank_P_Value': np.nan,
-            'PH_Assumption_P_Value': ph_med.summary.loc['High_Group_Binary', 'p']
-        })
-
-    pd.DataFrame(stats_rows).to_csv(os.path.join(DATA_DIR, 'Supplementary_Data_11.csv'), index=False)
-    df[['PATIENT_ID', 'index', 'AGE', 'SEX', 'AJCC_PATHOLOGIC_TUMOR_STAGE', 'HISTORY_NEOADJUVANT_TRTYN',
-        'OS_Time', 'OS_Event', 'PFS_Time', 'PFS_Event', 'Composite_Signature_Z', 'Group'] + matched].rename(
-        columns={'index': 'SAMPLE_ID'}).to_csv(os.path.join(DATA_DIR, 'Supplementary_Data_12.csv'), index=False)
-
-    # Figure 7A: Pseudotime-Ordered Expression Cross-Correlation
     tlcc_path = os.path.join(DATA_DIR, 'Figure_6A_Causality_Data.csv')
     if os.path.exists(tlcc_path):
         tlcc_df = pd.read_csv(tlcc_path)
         lags, corrs = tlcc_df.iloc[:, 0], tlcc_df.iloc[:, 1]
         opt_lag = int(round(lags.iloc[corrs.idxmax()]))
-
-        fig7a, ax7a = plt.subplots(figsize=(7.2, 5.0))
-        ax7a.plot(lags, corrs, color='#3B0F70', lw=2.8, zorder=3)
-        ax7a.axvline(0, color='#777777', ls='--', lw=1.5, label='Zero Lag (Lag = 0)', zorder=2)
-        ax7a.axvline(opt_lag, color='#E63946', ls='-', lw=1.8, label=f'Optimal Lag ({opt_lag:+d})', zorder=4)
-        ax7a.set_xlabel('Lag (Pseudotime Units)', fontsize=12, fontweight='bold')
-        ax7a.set_ylabel('Cross-Correlation (TBX3 vs HOXC10)', fontsize=12, fontweight='bold')
-        ax7a.legend(loc='upper left', bbox_to_anchor=(0.08, 0.96), frameon=False, fontsize=10.5)
-        sns.despine(ax=ax7a)
-        fig7a.tight_layout()
+        fig7a, ax7a = plt.subplots(figsize=(7.2, 4.8))
+        ax7a.plot(lags, corrs, color='#3B0F70', lw=2.8)
+        ax7a.axvline(0, color='#777777', ls='--', lw=1.5, label='Zero Lag (Lag = 0)')
+        ax7a.axvline(opt_lag, color='#E63946', ls='-', lw=1.8, label=f'Peak Cross-Correlation ({opt_lag:+d})')
+        ax7a.set_xlabel('Lag (DPT-Ordered Steps)', fontweight='bold')
+        ax7a.set_ylabel('Cross-Correlation (TBX3 vs. HOXC10)', fontweight='bold')
+        ax7a.legend(loc='upper left', frameon=False)
+        sns.despine(ax=ax7a); fig7a.tight_layout()
         fig7a.savefig(os.path.join(FIG_DIR, 'Figure_7A_Pseudotime_CrossCorrelation.pdf'), dpi=600, bbox_inches='tight')
         plt.close(fig7a)
-
     print("--- SCRIPT 09 COMPLETE ---")
 
 if __name__ == "__main__":
