@@ -3,8 +3,11 @@ import pandas as pd
 import numpy as np
 import scanpy as sc
 import gseapy as gp
+import statsmodels.api as sm
 import matplotlib.pyplot as plt
 import seaborn as sns
+from scipy.stats import t as t_dist
+from statsmodels.stats.multitest import multipletests
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -14,84 +17,114 @@ FIG_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, '..', 'figures'))
 os.makedirs(FIG_DIR, exist_ok=True)
 
 plt.rcParams['font.family'] = 'sans-serif'
-plt.rcParams['font.size'] = 11.5
+plt.rcParams['font.size'] = 11
 
-def run_biopsy_gsea(adata_ep, sample_col, met_mask):
-    samples = adata_ep.obs[sample_col].unique()
-    rows, flags = [], []
-    for s in samples:
-        m = (adata_ep.obs[sample_col] == s).values
-        rows.append(np.asarray(adata_ep.X[m].mean(axis=0)).flatten())
-        flags.append(int(met_mask[m][0]))
-    pb = pd.DataFrame(rows, columns=adata_ep.var_names)
-    flags = np.array(flags)
-
-    pb_adata = sc.AnnData(X=pb.values, var=pd.DataFrame(index=pb.columns),
-                          obs=pd.DataFrame({'Group': np.where(flags == 1, 'Metastatic', 'Primary')}))
-    sc.tl.rank_genes_groups(pb_adata, groupby='Group', reference='Primary', method='wilcoxon')
-    dge = sc.get.rank_genes_groups_df(pb_adata, group='Metastatic')
-
-    lfc = (pb[flags == 1].mean(axis=0) - pb[flags == 0].mean(axis=0)).dropna()
-    lfc = lfc[lfc != 0].sort_values(ascending=False)
-    res = gp.prerank(rnk=pd.DataFrame({'g': lfc.index, 'v': lfc.values}),
-                     gene_sets='MSigDB_Hallmark_2020', threads=4, min_size=5, max_size=500,
-                     permutation_num=1000, seed=42).res2d.copy()
-    res['Clean_Term'] = (res['Term'].astype(str)
-                         .str.replace('Hallmark ', '', regex=False)
-                         .str.replace('_', ' ', regex=False)
-                         .str.replace('  ', ' ', regex=False)
-                         .str.replace('heme Metabolism', 'Heme Metabolism', regex=False))
+def ols_dge_gsea(X_mat, gene_list, Y_mat):
+    beta, _, _, _ = np.linalg.lstsq(X_mat, Y_mat, rcond=None)
+    resid = Y_mat - X_mat @ beta
+    dof = len(X_mat) - X_mat.shape[1]
+    mse = (resid ** 2).sum(axis=0) / dof
+    se = np.sqrt(np.maximum(mse * np.linalg.inv(X_mat.T @ X_mat)[1, 1], 1e-12))
+    t_st = beta[1, :] / se
+    p_vl = 2.0 * t_dist.sf(np.abs(t_st), df=dof)
+    q_vl = multipletests(p_vl, method='fdr_bh')[1]
+    dge_tab = pd.DataFrame({'Gene': gene_list, 'Beta_Log2CPM': beta[1, :], 'T_Stat': t_st, 'P_Value': p_vl, 'BH_FDR_Q': q_vl})
+    rnk = dge_tab[['Gene', 'T_Stat']].dropna().sort_values('T_Stat', ascending=False)
+    gs = gp.prerank(rnk=rnk, gene_sets='MSigDB_Hallmark_2020', threads=4, min_size=5, max_size=500, permutation_num=1000, seed=42).res2d.copy()
+    gs['Clean_Term'] = (gs['Term'].astype(str).str.replace('Hallmark ', '', regex=False)
+                        .str.replace('_', ' ', regex=False).str.replace('  ', ' ', regex=False)
+                        .str.replace('Pperoxisome', 'Peroxisome', regex=False).str.replace('heme Metabolism', 'Heme Metabolism', regex=False))
     for c in ['NES', 'NOM p-val', 'FDR q-val']:
-        res[c] = pd.to_numeric(res[c], errors='coerce')
-    return dge, res
+        gs[c] = pd.to_numeric(gs[c], errors='coerce')
+    return dge_tab, gs
 
 def main():
-    print("--- SCRIPT 04: BIOPSY-LEVEL PSEUDO-BULK DGE & CROSS-COHORT GSEA ---")
-    adata_d = sc.read_h5ad(os.path.join(DATA_DIR, 'GSE131907_FINAL_ANNOTATED.h5ad'))
-    raw_d = adata_d.raw.to_adata()
-    raw_d.obs = adata_d.obs.copy()
-    tum_d = raw_d[(raw_d.obs['cell_type'].astype(str).str.contains('Epithelial|Tumor', case=False, na=False)) &
-                  (raw_d.obs['Sample_Origin'].isin(['tLung', 'tL/B', 'PE', 'mLN']))].copy()
-    dge_d, disc_df = run_biopsy_gsea(tum_d, 'Sample', tum_d.obs['Sample_Origin'].isin(['PE', 'mLN']).values)
-    dge_d.to_csv(os.path.join(DATA_DIR, 'Supplementary_Data_1.csv'), index=False)
-    disc_df.to_csv(os.path.join(DATA_DIR, 'Supplementary_Data_2.csv'), index=False)
+    print("--- SCRIPT 04: LINEAR-SUMMED MALIGNANT PSEUDO-BULK OLS DGE & COVARIATE-ADJUSTED GSEA ---")
+    ad_d = sc.read_h5ad(os.path.join(DATA_DIR, 'GSE131907_FINAL_ANNOTATED.h5ad'))
+    raw_d = ad_d.raw.to_adata()
+    raw_d.obs = ad_d.obs.copy()
 
-    adata_m = sc.read_h5ad(os.path.join(DATA_DIR, 'maynard_annotated.h5ad'))
-    obs_m = adata_m.obs.copy()
-    if adata_m.raw is not None:
-        adata_m = adata_m.raw.to_adata()
-        adata_m.obs = obs_m
-    sc.pp.normalize_total(adata_m, target_sum=1e4)
-    sc.pp.log1p(adata_m)
-    epi_m = adata_m[(adata_m.obs['general_annotation'].astype(str).str.lower().str.contains('epi')) &
-                    (adata_m.obs['primary_or_metastaic'].isin(['Primary', 'Metastatic']))].copy()
-    _, val_df = run_biopsy_gsea(epi_m, 'sample_name', (epi_m.obs['primary_or_metastaic'] == 'Metastatic').values)
-    val_df.to_csv(os.path.join(DATA_DIR, 'Supplementary_Data_9.csv'), index=False)
+    mal_d = raw_d[(raw_d.obs['Cell_subtype'].isin({'tS1', 'tS2', 'tS3', 'Malignant cells'})) &
+                  (raw_d.obs['Sample_Origin'].isin(['tLung', 'tL/B', 'mLN']))].copy()
+    mal_d.obs['Is_Met'] = np.where(mal_d.obs['Sample_Origin'] == 'mLN', 1, 0)
+    mal_d.obs['Is_EBUS'] = np.where(mal_d.obs['Sample_Origin'].isin(['tL/B', 'mLN']), 1, 0)
 
-    merged = pd.merge(disc_df[['Clean_Term', 'NES', 'NOM p-val', 'FDR q-val']],
-                      val_df[['Clean_Term', 'NES', 'NOM p-val', 'FDR q-val']],
-                      on='Clean_Term', suffixes=('_Disc', '_Val'))
-    top_plot = merged.sort_values('FDR q-val_Disc').head(10).sort_values('NES_Disc', ascending=True)
+    pb_d_rows, md_d_rows = [], []
+    for s in mal_d.obs['Sample'].unique():
+        idx = (mal_d.obs['Sample'] == s).values
+        lin = np.asarray(np.expm1(mal_d.X[idx]).sum(axis=0)).flatten()
+        pb_d_rows.append(np.log2((lin / lin.sum()) * 1e6 + 1.0))
+        r0 = mal_d.obs.iloc[np.where(idx)[0][0]]
+        md_d_rows.append({'Sample': s, 'Is_Met': int(r0['Is_Met']), 'Is_EBUS': int(r0['Is_EBUS']), 'Log_N': np.log10(idx.sum())})
+    pb_d = pd.DataFrame(pb_d_rows, columns=mal_d.var_names)
+    md_d = pd.DataFrame(md_d_rows)
+    keep_d = pb_d.columns[(pb_d > 0.5).mean(axis=0) >= 0.25].tolist()
 
-    y_pos, h = np.arange(len(top_plot)), 0.36
-    fig2, ax2 = plt.subplots(figsize=(11.2, 6.3))
-    ax2.barh(y_pos + h/2, top_plot['NES_Disc'], height=h, color='#3B75AF', edgecolor='black', label='Discovery Cohort (GSE131907: Met vs. Prim)')
-    ax2.barh(y_pos - h/2, top_plot['NES_Val'], height=h, color='#D63B44', edgecolor='black', label='External Cohort (PRJNA591860: Met vs. Prim)')
-    for idx, (_, r) in enumerate(top_plot.iterrows()):
-        if r['FDR q-val_Disc'] < 0.05:
-            ax2.text(r['NES_Disc'] + (0.05 if r['NES_Disc'] >= 0 else -0.05), idx + h/2, '*',
-                     va='center', ha='left' if r['NES_Disc'] >= 0 else 'right', fontweight='bold', fontsize=13)
-        if r['FDR q-val_Val'] < 0.05:
-            ax2.text(r['NES_Val'] + (0.05 if r['NES_Val'] >= 0 else -0.05), idx - h/2, '*',
-                     va='center', ha='left' if r['NES_Val'] >= 0 else 'right', fontweight='bold', fontsize=13)
+    dge_ov, gs_ov = ols_dge_gsea(sm.add_constant(md_d[['Is_Met', 'Log_N']].values), keep_d, pb_d[keep_d].values)
+    dge_eb, gs_eb = ols_dge_gsea(sm.add_constant(md_d[['Is_Met', 'Is_EBUS', 'Log_N']].values), keep_d, pb_d[keep_d].values)
 
-    ax2.set_yticks(y_pos)
-    ax2.set_yticklabels(top_plot['Clean_Term'], fontsize=11)
-    ax2.axvline(0, color='black', lw=1.2)
-    ax2.set_xlim(-2.3, 2.5)
-    ax2.set_xlabel('Normalized Enrichment Score (NES) [Metastatic vs. Primary Biopsies]', fontsize=12, fontweight='bold')
-    ax2.set_title('Cross-Cohort Hallmark Pathway Enrichment in Metastatic vs. Primary LUAD\n(* denotes Benjamini-Hochberg FDR q < 0.05)', fontsize=12.5, fontweight='bold', pad=12)
-    ax2.legend(loc='lower right', bbox_to_anchor=(1.0, 0.02), frameon=True, framealpha=0.95, fontsize=10)
+    pd.merge(dge_ov, dge_eb, on='Gene', suffixes=('_Overall_AdjCellCount', '_EBUSMatched_AdjModality')).sort_values(
+        'P_Value_Overall_AdjCellCount').to_csv(os.path.join(DATA_DIR, 'Supplementary_Data_1.csv'), index=False)
+
+    gs_d_both = pd.merge(gs_ov[['Clean_Term', 'NES', 'NOM p-val', 'FDR q-val']],
+                         gs_eb[['Clean_Term', 'NES', 'NOM p-val', 'FDR q-val']],
+                         on='Clean_Term', suffixes=('_Overall', '_ModalityAdjusted'))
+    gs_d_both.to_csv(os.path.join(DATA_DIR, 'Supplementary_Data_2.csv'), index=False)
+
+    ad_m = sc.read_h5ad(os.path.join(DATA_DIR, 'maynard_annotated.h5ad'))
+    obs_m = ad_m.obs.copy()
+    if ad_m.raw is not None:
+        ad_m = ad_m.raw.to_adata()
+        ad_m.obs = obs_m
+    is_nat = (ad_m.obs['patient_id'].astype(str).str.endswith('_NAT') |
+              (ad_m.obs['sample_type'].astype(str) == 'NAT') |
+              (ad_m.obs['pathlogy_review'].astype(str) == 'normal'))
+    mal_m = ad_m[(ad_m.obs['general_annotation'].astype(str).str.lower() == 'epithelial') & (~is_nat) &
+                 (~ad_m.obs['main_seurat_cluster'].astype(str).isin({'7', '10', '11', '18', '22'})) &
+                 (ad_m.obs['primary_or_metastaic'].isin(['Primary', 'Metastatic']))].copy()
+    sc.pp.normalize_total(mal_m, target_sum=1e4)
+    sc.pp.log1p(mal_m)
+
+    pb_m_rows, md_m_rows = [], []
+    for s in mal_m.obs['sample_name'].unique():
+        idx = (mal_m.obs['sample_name'] == s).values
+        if idx.sum() < 5: continue
+        lin = np.asarray(np.expm1(mal_m.X[idx]).sum(axis=0)).flatten()
+        pb_m_rows.append(np.log2((lin / lin.sum()) * 1e6 + 1.0))
+        r0 = mal_m.obs.iloc[np.where(idx)[0][0]]
+        md_m_rows.append({
+            'Is_Met': 1 if r0['primary_or_metastaic'] == 'Metastatic' else 0,
+            'Is_Treated': 0 if 'naive' in str(r0['analysis']).lower() else 1,
+            'Is_EGFR': 1 if 'EGFR' in str(r0['driver_gene']).upper() else 0,
+            'Log_N': np.log10(idx.sum())
+        })
+    pb_m = pd.DataFrame(pb_m_rows, columns=mal_m.var_names)
+    md_m = pd.DataFrame(md_m_rows)
+    keep_m = pb_m.columns[(pb_m > 0.5).mean(axis=0) >= 0.25].tolist()
+    _, gs_m = ols_dge_gsea(sm.add_constant(md_m[['Is_Met', 'Is_Treated', 'Is_EGFR', 'Log_N']].values), keep_m, pb_m[keep_m].values)
+    gs_m.to_csv(os.path.join(DATA_DIR, 'Supplementary_Data_12.csv'), index=False)
+
+    g3 = pd.merge(gs_d_both, gs_m[['Clean_Term', 'NES', 'NOM p-val', 'FDR q-val']], on='Clean_Term')
+    focus = ['Oxidative Phosphorylation', 'Myc Targets V1', 'E2F Targets', 'DNA Repair', 'mTORC1 Signaling',
+             'Glycolysis', 'Interferon Alpha Response', 'Interferon Gamma Response', 'Hypoxia', 'Reactive Oxygen Species Pathway']
+    sub_g2 = g3[g3['Clean_Term'].isin(focus)].sort_values('NES_Overall', ascending=True)
+
+    fig2, ax2 = plt.subplots(figsize=(11.5, 6.6))
+    yp, h = np.arange(len(sub_g2)), 0.26
+    ax2.barh(yp + h, sub_g2['NES_Overall'], height=h, color='#1D3557', edgecolor='black', label='Discovery Malignant (mLN vs. tLung+tL/B, adj. cell count)')
+    ax2.barh(yp,     sub_g2['NES_ModalityAdjusted'], height=h, color='#457B9D', edgecolor='black', label='Discovery Modality-Matched (EBUS mLN vs. tL/B, adj. cell count)')
+    ax2.barh(yp - h, sub_g2['NES'], height=h, color='#D62828', edgecolor='black', label='External Malignant (PRJNA591860, adj. therapy, EGFR & cell count)')
+    for i_r, (_, r) in enumerate(sub_g2.iterrows()):
+        for off_y, nv, qv in [(h, r['NES_Overall'], r['FDR q-val_Overall']),
+                              (0, r['NES_ModalityAdjusted'], r['FDR q-val_ModalityAdjusted']),
+                              (-h, r['NES'], r['FDR q-val'])]:
+            if qv < 0.05:
+                ax2.text(nv + (0.05 if nv >= 0 else -0.05), i_r + off_y, '*',
+                         va='center', ha='left' if nv >= 0 else 'right', fontweight='bold', fontsize=12)
+    ax2.set_yticks(yp); ax2.set_yticklabels(sub_g2['Clean_Term'], fontsize=11)
+    ax2.axvline(0, color='black', lw=1.1); ax2.set_xlim(-0.8, 3.75)
+    ax2.set_xlabel('Normalized Enrichment Score (NES) [Metastatic-Site vs. Primary-Site Malignant Cells]', fontweight='bold')
+    ax2.legend(loc='lower right', frameon=True, fontsize=9.5)
     sns.despine(ax=ax2)
     fig2.tight_layout()
     fig2.savefig(os.path.join(FIG_DIR, 'Figure_2_CrossCohort_GSEA.pdf'), dpi=600, bbox_inches='tight')
