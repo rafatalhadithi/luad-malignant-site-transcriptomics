@@ -1,77 +1,60 @@
-# NSCLC Metastatic Adaptation: Multi-Modal Transcriptomic Pipeline
+# Anatomical-Site Malignant Epithelial Profiling in Lung Adenocarcinoma
 
-This repository contains the reproducible computational pipeline for ***"Machine Learning and Spatial Transcriptomics Identify a MUC1/SCGB3A2 Lineage Plasticity Signature Associated with Metastatic Adaptation in NSCLC."***
+This repository contains the reproducible Python and R pipeline for ***"Multi-Modal Single-Cell and Spatial Transcriptomic Profiling of Anatomical-Site-Associated Malignant Epithelial States in Lung Adenocarcinoma."***
 
 ## Overview
-By integrating single-cell RNA sequencing (scRNA-seq), 10x Visium spatial transcriptomics, and donor-aware machine learning, this hypothesis-generating framework characterizes epithelial lineage plasticity across primary and metastatic lung adenocarcinoma (LUAD). A Nested Patient-Level 5-Fold `GroupKFold` Random Forest primary-versus-metastatic classifier highlights **SCGB3A2**, **HP**, **MUC1**, and **SFTPB** among top discriminators, generalizing across sequencing platforms (10x Genomics to Smart-seq2) in 41 held-out biopsies from `PRJNA591860`. Biopsy-level pseudo-bulk GSEA, biopsy-level predicted extracellular ligand–receptor co-expression, Visium physical spatial block analyses, and multivariable survival modeling in resected neoadjuvant-naïve *EGFR*-mutant TCGA-LUAD are implemented end-to-end.
-
----
+This hypothesis-generating framework isolates CNV-confirmed (`GSE131907`) and normal-cluster-excluded (`PRJNA591860`) malignant epithelial cells to evaluate anatomical-site-associated transcriptional programs while controlling for residual non-malignant lung epithelium, sampling modality (`Surgical` vs. `EBUS`), donor clustering, and spatial UMI aggregation scales.
 
 ## Data Availability
 
 ### 1. Pre-Processed Single-Cell Objects (Zenodo)
-Due to GitHub file size limits, large `.h5ad` single-cell matrices are hosted on Zenodo:
-1. Download `GSE131907_FINAL_ANNOTATED.h5ad` (Discovery) and `maynard_annotated.h5ad` (External Validation) from Zenodo:  
-   **https://zenodo.org/records/23512899?token=eyJhbGciOiJIUzUxMiJ9.eyJpZCI6IjExYzFlMTBmLTdmYmQtNGVhNS1iYmNmLTIzODkzYTBhNzJiMCIsImRhdGEiOnt9LCJyYW5kb20iOiIyYjFlZGVmMzhmM2U0NTc3Zjc2MjcwZmFiNmZhMjNmYiJ9.swjgBGwqWAyDnL36unSsdy-QABep7NpuI5vfd9EXKQFYFfd85yO8PhYS5ApYlXvnYG4aS6M1-jUZCCu5Soljhw**
-2. Place both `.h5ad` files into the `data/` directory of this repository before running the pipeline.
+Download `GSE131907_FINAL_ANNOTATED.h5ad` and `maynard_annotated.h5ad` from Zenodo and place both in `data/`:  
+**https://zenodo.org/records/23512899?token=eyJhbGciOiJIUzUxMiJ9.eyJpZCI6IjExYzFlMTBmLTdmYmQtNGVhNS1iYmNmLTIzODkzYTBhNzJiMCIsImRhdGEiOnt9LCJyYW5kb20iOiIyYjFlZGVmMzhmM2U0NTc3Zjc2MjcwZmFiNmZhMjNmYiJ9.swjgBGwqWAyDnL36unSsdy-QABep7NpuI5vfd9EXKQFYFfd85yO8PhYS5ApYlXvnYG4aS6M1-jUZCCu5Soljhw**
 
 ### 2. Included Lightweight Input Files (in `data/`)
-To ensure immediate execution of downstream survival and cross-correlation plotting (`09_TCGA_Survival_Prep.py`), two lightweight auxiliary tables are included directly in `data/`:
-* **`egfr_status.txt`:** cBioPortal somatic *EGFR* mutation query table for the TCGA-LUAD Pan-Cancer Atlas 2018 cohort (*N* = 566 profiled patients, identifying the *n* = 84 somatic *EGFR*-mutant cases prior to primary-sample and covariate filtering).
-* **`Figure_6A_Causality_Data.csv`:** Pre-computed lagged Pearson cross-correlation series (`Lag` vs. `Correlation`) between *TBX3* and *HOXC10* across Diffusion Pseudotime (DPT)-ordered epithelial bins from `GSE131907`. *(Note: This file retains its legacy codebase filename for script compatibility and corresponds to **Figure 7A** in the revised manuscript, representing an exploratory, non-causal transcriptomic association.)*
+* **`egfr_status.txt`:** cBioPortal somatic *EGFR* mutation query table for TCGA-LUAD Pan-Cancer Atlas 2018 (*N* = 566 LUAD; *n* = 84 *EGFR*-mutant).
+* **`Figure_6A_Causality_Data.csv`:** Pre-computed DPT-ordered lagged Pearson cross-correlation series (`Lag` vs. `Correlation`) between *TBX3* and *HOXC10* in `GSE131907` (retains legacy filename for script compatibility; plots **Figure 7A** as a descriptive, non-causal association).
 
 ### 3. Public Raw Accessions
 * **Discovery scRNA-seq Atlas:** `GSE131907` (Kim et al., 2020)
 * **External Multi-Biopsy scRNA-seq Cohort:** `PRJNA591860` (Maynard et al., 2020)
-* **10x Visium Spatial LUAD Dataset:** `GSE267960` / `GSM8282531` (Hong et al., 2025; place SpaceRanger output under `data/validation_cohorts/GSE267960/GSM8282531_S20-12254-L9/S20-12254-L9/` or `data/GSM8282531/`)
-* **TCGA-LUAD Clinical & RSEM Cohort:** Pan-Cancer Atlas 2018 via cBioPortal (`data_clinical_patient.txt` and `data_mrna_seq_v2_rsem.txt`; place under `data/tcga_luad/luad_tcga_pan_can_atlas_2018/` or `data/`)
+* **10x Visium Spatial Dataset:** `GSE267960` / `GSM8282531` (Hong et al., 2025; place SpaceRanger output in `data/GSM8282531/` or `data/validation_cohorts/GSE267960/GSM8282531_S20-12254-L9/S20-12254-L9/`)
+* **TCGA-LUAD Cohort:** Pan-Cancer Atlas 2018 via cBioPortal (`data_clinical_patient.txt`, `data_timeline_treatment.txt`, `data_mrna_seq_v2_rsem.txt`)
 
 ---
 
-## Supplementary Data File Mapping
-Running the sequential pipeline generates all 15 Supplementary Data CSV tables accompanying the manuscript:
+## Sequential Supplementary Data Mapping (1 to 14)
 
-| Manuscript File Name | Description |
+| File Name | Description |
 | :--- | :--- |
-| `Supplementary_Data_1.csv` | Biopsy-level pseudo-bulk differential gene expression (`GSE131907`, Metastatic vs. Primary, Wilcoxon with BH adjustment). |
-| `Supplementary_Data_2.csv` | Preranked MSigDB Hallmark GSEA summary for the Discovery cohort (`GSE131907`, Metastatic vs. Primary biopsies). |
-| `Supplementary_Data_3.csv` | Unsupervised PAGA connectivity matrix across non-brain anatomical sites (`tLung`, `tL/B`, `mLN`, `PE`). |
-| `Supplementary_Data_3B_Sensitivity.csv` | DPT and PAGA hyperparameter sensitivity grid (`n_neighbors` = 10, 15, 30; `n_pcs` = 20, 30, 40). |
-| `Supplementary_Data_3C_Node_Sample_Counts.csv` | Epithelial cell counts and unique patient biopsy counts per anatomical node in `GSE131907`. |
-| `Supplementary_Data_4.csv` | Nested Patient-Level 5-Fold `GroupKFold` Random Forest cross-validation metrics. |
-| `Supplementary_Data_4B_LR_Biopsy_Stats.csv` | Biopsy-level predicted extracellular ligand–receptor co-expression SMDs, simultaneous 95% bootstrap CIs, and BH-FDR *q*-values. |
-| `Supplementary_Data_5.csv` | Consensus Random Forest primary-versus-metastatic feature importance weights. |
-| `Supplementary_Data_6.csv` | Exploratory Visium spot-level Spearman correlations with summed *HOXC* locus expression (`GSM8282531`). |
-| `Supplementary_Data_7.csv` | Single-spot Visium correlation (with 2D physical block-bootstrap 95% CI) vs. 12×12 Spatial Grid Block Aggregation. |
-| `Supplementary_Data_8.csv` | Held-out 41-biopsy external validation matrix (`PRJNA591860`: 14 Primary vs. 27 Metastatic biopsies) and ROC predictions. |
-| `Supplementary_Data_9.csv` | Preranked MSigDB Hallmark GSEA summary for the External cohort (`PRJNA591860`, Metastatic vs. Primary biopsies). |
-| `Supplementary_Data_10.csv` | Complete 49-biopsy / 33-patient clinical, genomic, anatomical, therapy, and cell-count manifest (`PRJNA591860`). |
-| `Supplementary_Data_11.csv` | TCGA-LUAD univariable/multivariable Cox regressions (continuous & median-split) and Schoenfeld PH diagnostics. |
-| `Supplementary_Data_12.csv` | Auditable patient-level neoadjuvant-naïve primary *EGFR*-mutant TCGA-LUAD dataset (*n* = 80). |
+| `Supplementary_Data_1.csv` | Malignant-only linear-summed pseudo-bulk `log2(CPM + 1)` OLS DGE (`GSE131907`: overall & EBUS modality-matched). |
+| `Supplementary_Data_2.csv` | `GSE131907` malignant-only preranked Hallmark GSEA (overall & modality-adjusted). |
+| `Supplementary_Data_3.csv` | Sample-balanced malignant-only PAGA connectivity matrix (`tLung`, `tL/B`, `mLN`; <=200 cells/patient). |
+| `Supplementary_Data_4.csv` | Sample-balanced malignant DPT 3x3 KNN/PCA sensitivity & 22-fold leave-one-patient-out (`LOPO`) audit. |
+| `Supplementary_Data_5.csv` | Discovery 5-fold patient-grouped CV metrics (`Patient_ID` [22 patients] & `Suffix_ID` [19 clusters]). |
+| `Supplementary_Data_6.csv` | Top 50 tumor-intrinsic malignant features (>=10% malignant detection), locked *S*10 weights `w_g`, & compartment means. |
+| `Supplementary_Data_7.csv` | Malignant-ligand to immune-subtype-receptor co-expression with 2,000-resample patient-clustered simultaneous 95% CIs. |
+| `Supplementary_Data_8.csv` | Visium `GSM8282531` all-spot and non-zero-subset correlations with 1,000-shift 2D toroidal spatial null *p*-values. |
+| `Supplementary_Data_9.csv` | Visium `GSM8282531` raw-UMI equal-spot-count (`k = 1` to `50` spots/block) block-normalized correlations. |
+| `Supplementary_Data_10.csv` | Complete `PRJNA591860` 49-specimen / 30-unique-patient clinical, `_NAT`/normal-exclusion, & malignant cell-count manifest. |
+| `Supplementary_Data_11.csv` | `PRJNA591860` held-out malignant validation table (32 biopsies, 22 patients), locked classifier probabilities, & signed *S*10. |
+| `Supplementary_Data_12.csv` | `PRJNA591860` malignant-only covariate-adjusted (`therapy`, `EGFR`, `cell count`) Hallmark GSEA summary. |
+| `Supplementary_Data_13.csv` | Confirmed `No`-neoadjuvant *EGFR*-mutant TCGA-LUAD univariable/multivariable Cox models & Schoenfeld PH tests. |
+| `Supplementary_Data_14.csv` | Auditable patient-level *EGFR*-mutant TCGA-LUAD primary (`-01`) dataset (*n* = 80) with treatment/stage disclosures & *S*10. |
 
 ---
 
-## Sequential Pipeline Execution (`notebooks/`)
+## Pipeline Execution (`notebooks/`)
+1. `01_preprocess_GSE131907.py` — CNV-malignant vs. non-malignant epithelial & immune validation (Figure 1, Supp Figs S1–S2).
+2. `02_preprocess_Maynard.py` — Reconciles 49 specimens to 30 unique patients & audits normal/NAT exclusion (`Supplementary_Data_10.csv`).
+3. `03_ML_Patient_CV.py` — Patient-grouped 5-fold CV, locked signed *S*10 signature, & patient-clustered external validation (`Supplementary_Data_5.csv`, `6.csv`, `11.csv`; Figures 5–6).
+4. `04_PseudoBulk_GSEA.py` — Linear-summed malignant pseudo-bulk OLS DGE & covariate-adjusted Hallmark GSEA (`Supplementary_Data_1.csv`, `2.csv`, `12.csv`; Figure 2).
+5. `05_PAGA_Trajectory.py` — Sample-balanced malignant DPT/PAGA & 22-fold LOPO audit (`Supplementary_Data_3.csv`, `4.csv`; Figure 3).
+6. `06_Biopsy_Ligand_Receptor.py` — Malignant-to-immune-subtype co-expression with patient-clustered bootstrap CIs (`Supplementary_Data_7.csv`; Figure 4).
+7. `07_Spatial_Aggregation_Analysis.py` — Raw-UMI equal-spot Visium block normalization & 2D toroidal spatial nulls (`Supplementary_Data_8.csv`, `9.csv`; Supp Figs S3–S4).
+8. `08_PPI_Network_Generator.py` — Medium-confidence STRING (>= 0.400) functional network manually colored by discovery direction (Figure 8).
+9. `09_TCGA_Survival_Prep.py` — Confirmed `No`-neoadjuvant *EGFR*-mutant TCGA-LUAD signed *S*10 Cox models (`Supplementary_Data_13.csv`, `14.csv`; Figure 7A).
+10. `10_Plot_Survival_R.R` — R `survival` / `survminer` Kaplan–Meier curves for OS (Figure 7B) and PFS (Figure 9).
 
-1. **`01_preprocess_GSE131907.py`** — Quality control, normalization, PCA/UMAP/Leiden clustering, and multi-marker lineage validation (Outputs: Figure 1, Supp Figs S1–S2).
-2. **`02_preprocess_Maynard.py`** — Audits `PRJNA591860` metadata and exports the 49-biopsy clinical/cellular manifest (`Supplementary_Data_10.csv`).
-3. **`03_ML_Patient_CV.py`** — Nested Patient-Level 5-Fold `GroupKFold` Random Forest classifier (`GSE131907`, 25 biopsies) and held-out 41-biopsy external validation on `PRJNA591860` (`Supplementary_Data_4.csv`, `5.csv`, `8.csv`; Figures 5–6).
-4. **`04_PseudoBulk_GSEA.py`** — Biopsy-level pseudo-bulk DGE and continuous preranked Hallmark GSEA across both cohorts (`Supplementary_Data_1.csv`, `2.csv`, `9.csv`; Figure 2).
-5. **`05_PAGA_Trajectory.py`** — Exploratory cross-sectional DPT (anchored at the `tLung` PCA medoid) and PAGA continuum plus 3×3 parameter sensitivity (`Supplementary_Data_3.csv`, `3B`, `3C`; Figure 3 and `.graphml`).
-6. **`06_Biopsy_Ligand_Receptor.py`** — Biopsy-level predicted extracellular ligand–receptor co-expression with simultaneous multiplicity-adjusted 95% bootstrap CIs (`Supplementary_Data_4B_LR_Biopsy_Stats.csv`; Figure 4).
-7. **`07_Spatial_Simpson_Paradox.py`** — Exploratory physical slide Visium correlation (`GSM8282531`), 2D spatial block bootstrapping, and 12×12 Spatial Grid Block Aggregation (`Supplementary_Data_6.csv`, `7.csv`; Supp Figs S3–S4).
-8. **`08_PPI_Network_Generator.py`** — Medium-confidence STRING (combined score >= 0.400) predicted functional association network and `.graphml` export (Figure 8).
-9. **`09_TCGA_Survival_Prep.py`** — Neoadjuvant-naïve *EGFR*-mutant TCGA-LUAD cohort construction (using `egfr_status.txt`), `log2(RSEM + 1)` composite Z-scoring, univariable/multivariable Cox models, PH diagnostics, and DPT cross-correlation plotting from `Figure_6A_Causality_Data.csv` (`Supplementary_Data_11.csv`, `12.csv`; Figure 7A).
-10. **`10_Plot_Survival_R.R`** — R `survival` / `survminer` Kaplan–Meier plots and risk tables for Overall Survival (Figure 7B) and Progression-Free Survival (Figure 9).
-
----
-
-## Installation & Dependencies
-
-```bash
-conda create -n nsclc-plasticity python=3.11
-conda activate nsclc-plasticity
-
-pip install scanpy>=1.9.0 pandas>=1.5.0 numpy>=1.23.0 scikit-learn>=1.2.0 decoupler-py>=1.4.0 gseapy>=1.0.0 networkx>=2.8.0 lifelines>=0.27.0 statsmodels>=0.14.0 matplotlib seaborn requests
-
-For Script 10 in R >= 4.3: install.packages(c("survival", "survminer", "ggplot2", "readr"))
+## Tested Environment
+Python 3.9.25 (`scanpy==1.10.3`, `anndata==0.10.9`, `pandas==2.3.3`, `numpy==2.0.2`, `scipy==1.13.1`, `scikit-learn==1.6.1`, `decoupler==1.9.0`, `gseapy==1.3.1`, `lifelines==0.30.0`, `statsmodels==0.14.6`, `networkx==3.2.1`, `matplotlib==3.9.4`, `seaborn==0.13.2`) and R 4.5.3 (`survival==3.8.12`, `survminer==0.5.2`, `ggplot2==4.0.3`).
