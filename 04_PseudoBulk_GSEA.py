@@ -19,12 +19,27 @@ os.makedirs(FIG_DIR, exist_ok=True)
 plt.rcParams['font.family'] = 'sans-serif'
 plt.rcParams['font.size'] = 11
 
-def ols_dge_gsea(X_mat, gene_list, Y_mat):
-    beta, _, _, _ = np.linalg.lstsq(X_mat, Y_mat, rcond=None)
+def ols_dge_gsea(X_mat, gene_list, Y_mat, clusters=None):
+    N_obs, k_p = X_mat.shape
+    XtX_inv = np.linalg.inv(X_mat.T @ X_mat)
+    beta = XtX_inv @ (X_mat.T @ Y_mat)
     resid = Y_mat - X_mat @ beta
-    dof = len(X_mat) - X_mat.shape[1]
-    mse = (resid ** 2).sum(axis=0) / dof
-    se = np.sqrt(np.maximum(mse * np.linalg.inv(X_mat.T @ X_mat)[1, 1], 1e-12))
+    if clusters is None:
+        dof = N_obs - k_p
+        mse = (resid ** 2).sum(axis=0) / dof
+        se = np.sqrt(np.maximum(mse * XtX_inv[1, 1], 1e-12))
+    else:
+        u_cl = np.unique(clusters)
+        G = len(u_cl)
+        dof = G - 1
+        scale_cr1 = (G / (G - 1.0)) * ((N_obs - 1.0) / (N_obs - k_p))
+        w_i = X_mat @ XtX_inv[1, :]
+        cl_scores = np.zeros((G, Y_mat.shape[1]))
+        for gi, cl_id in enumerate(u_cl):
+            m_cl = (clusters == cl_id)
+            cl_scores[gi, :] = (w_i[m_cl, None] * resid[m_cl, :]).sum(axis=0)
+        se = np.sqrt(np.maximum(scale_cr1 * (cl_scores ** 2).sum(axis=0), 1e-12))
+
     t_st = beta[1, :] / se
     p_vl = 2.0 * t_dist.sf(np.abs(t_st), df=dof)
     q_vl = multipletests(p_vl, method='fdr_bh')[1]
@@ -39,7 +54,7 @@ def ols_dge_gsea(X_mat, gene_list, Y_mat):
     return dge_tab, gs
 
 def main():
-    print("--- SCRIPT 04: LINEAR-SUMMED MALIGNANT PSEUDO-BULK OLS DGE & COVARIATE-ADJUSTED GSEA ---")
+    print("--- SCRIPT 04: MALIGNANT PSEUDO-BULK OLS DGE & PATIENT-CLUSTERED COVARIATE GSEA ---")
     ad_d = sc.read_h5ad(os.path.join(DATA_DIR, 'GSE131907_FINAL_ANNOTATED.h5ad'))
     raw_d = ad_d.raw.to_adata()
     raw_d.obs = ad_d.obs.copy()
@@ -76,6 +91,7 @@ def main():
     if ad_m.raw is not None:
         ad_m = ad_m.raw.to_adata()
         ad_m.obs = obs_m
+    ad_m.obs['Clean_Patient_ID'] = ad_m.obs['patient_id'].astype(str).str.replace('_NAT', '', regex=False)
     is_nat = (ad_m.obs['patient_id'].astype(str).str.endswith('_NAT') |
               (ad_m.obs['sample_type'].astype(str) == 'NAT') |
               (ad_m.obs['pathlogy_review'].astype(str) == 'normal'))
@@ -93,6 +109,7 @@ def main():
         pb_m_rows.append(np.log2((lin / lin.sum()) * 1e6 + 1.0))
         r0 = mal_m.obs.iloc[np.where(idx)[0][0]]
         md_m_rows.append({
+            'Patient': r0['Clean_Patient_ID'],
             'Is_Met': 1 if r0['primary_or_metastaic'] == 'Metastatic' else 0,
             'Is_Treated': 0 if 'naive' in str(r0['analysis']).lower() else 1,
             'Is_EGFR': 1 if 'EGFR' in str(r0['driver_gene']).upper() else 0,
@@ -101,7 +118,11 @@ def main():
     pb_m = pd.DataFrame(pb_m_rows, columns=mal_m.var_names)
     md_m = pd.DataFrame(md_m_rows)
     keep_m = pb_m.columns[(pb_m > 0.5).mean(axis=0) >= 0.25].tolist()
-    _, gs_m = ols_dge_gsea(sm.add_constant(md_m[['Is_Met', 'Is_Treated', 'Is_EGFR', 'Log_N']].values), keep_m, pb_m[keep_m].values)
+
+    _, gs_m = ols_dge_gsea(
+        sm.add_constant(md_m[['Is_Met', 'Is_Treated', 'Is_EGFR', 'Log_N']].values),
+        keep_m, pb_m[keep_m].values, clusters=md_m['Patient'].values
+    )
     gs_m.to_csv(os.path.join(DATA_DIR, 'Supplementary_Data_12.csv'), index=False)
 
     g3 = pd.merge(gs_d_both, gs_m[['Clean_Term', 'NES', 'NOM p-val', 'FDR q-val']], on='Clean_Term')
@@ -113,7 +134,7 @@ def main():
     yp, h = np.arange(len(sub_g2)), 0.26
     ax2.barh(yp + h, sub_g2['NES_Overall'], height=h, color='#1D3557', edgecolor='black', label='Discovery Malignant (mLN vs. tLung+tL/B, adj. cell count)')
     ax2.barh(yp,     sub_g2['NES_ModalityAdjusted'], height=h, color='#457B9D', edgecolor='black', label='Discovery Modality-Matched (EBUS mLN vs. tL/B, adj. cell count)')
-    ax2.barh(yp - h, sub_g2['NES'], height=h, color='#D62828', edgecolor='black', label='External Malignant (PRJNA591860, adj. therapy, EGFR & cell count)')
+    ax2.barh(yp - h, sub_g2['NES'], height=h, color='#D62828', edgecolor='black', label='External Malignant (PRJNA591860, patient-clustered adj. therapy, EGFR & cell count)')
     for i_r, (_, r) in enumerate(sub_g2.iterrows()):
         for off_y, nv, qv in [(h, r['NES_Overall'], r['FDR q-val_Overall']),
                               (0, r['NES_ModalityAdjusted'], r['FDR q-val_ModalityAdjusted']),
@@ -124,7 +145,7 @@ def main():
     ax2.set_yticks(yp); ax2.set_yticklabels(sub_g2['Clean_Term'], fontsize=11)
     ax2.axvline(0, color='black', lw=1.1); ax2.set_xlim(-0.8, 3.75)
     ax2.set_xlabel('Normalized Enrichment Score (NES) [Metastatic-Site vs. Primary-Site Malignant Cells]', fontweight='bold')
-    ax2.legend(loc='lower right', frameon=True, fontsize=9.5)
+    ax2.legend(loc='lower right', frameon=True, fontsize=9.3)
     sns.despine(ax=ax2)
     fig2.tight_layout()
     fig2.savefig(os.path.join(FIG_DIR, 'Figure_2_CrossCohort_GSEA.pdf'), dpi=600, bbox_inches='tight')
