@@ -166,7 +166,7 @@ def main():
 
     u_pats = md_m['Patient'].unique()
     b_rf, b_lr, b_s10 = [], [], []
-    for _ in range(2000):
+    for _ in range(5000):
         sp = rng.choice(u_pats, size=len(u_pats), replace=True)
         sb = pd.concat([md_m[md_m['Patient'] == p] for p in sp], ignore_index=True)
         if sb['Is_Met'].nunique() == 2:
