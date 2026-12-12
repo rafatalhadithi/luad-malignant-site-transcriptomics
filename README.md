@@ -27,7 +27,7 @@ Download `GSE131907_FINAL_ANNOTATED.h5ad` and `maynard_annotated.h5ad` from Zeno
 
 | File Name | Description |
 | :--- | :--- |
-| `Supplementary_Data_1.csv` | Malignant-only linear-summed pseudo-bulk `log2(CPM + 1)` OLS DGE (`GSE131907`: overall & EBUS modality-matched). |
+| `Supplementary_Data_1.csv` | Malignant-only specimen-summed pseudo-bulk `log2(CPM + 1)` OLS DGE (`GSE131907`: overall & EBUS modality-matched). |
 | `Supplementary_Data_2.csv` | `GSE131907` malignant-only preranked Hallmark GSEA (overall & modality-adjusted). |
 | `Supplementary_Data_3.csv` | Sample-balanced malignant-only PAGA connectivity matrix (`tLung`, `tL/B`, `mLN`; <=200 cells/patient). |
 | `Supplementary_Data_4.csv` | Sample-balanced malignant DPT 3x3 KNN/PCA sensitivity & 22-fold leave-one-patient-out (`LOPO`) audit. |
